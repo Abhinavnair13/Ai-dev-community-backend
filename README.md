@@ -9,7 +9,7 @@ A full-stack developer community platform featuring AI-powered post classificati
 
 | Component | Technology |
 |---|---|
-| Backend Engine | Go 1.21+, Gin, sqlx |
+| Backend Engine | Go 1.26+, Gin, sqlx |
 | Database | PostgreSQL Cluster |
 | Cache & State | Redis Cluster |
 | Message Broker | RabbitMQ |
