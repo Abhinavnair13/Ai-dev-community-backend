@@ -1,0 +1,86 @@
+version: "3.9"
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: dev_community_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: devuser
+      POSTGRES_PASSWORD: devpassword
+      POSTGRES_DB: developer_community
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      # Ensure the paths map correctly to your project structure
+      - ./migrations/001_init.sql:/docker-entrypoint-initdb.d/001_init.sql:ro
+      - ./migrations/seed-data.sql:/docker-entrypoint-initdb.d/002_seed-data.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U devuser -d developer_community"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+        reservations:
+          cpus: "0.25"
+          memory: 128M
+
+  redis:
+    image: redis:7-alpine
+    container_name: dev_community_redis
+    restart: unless-stopped
+    command: >
+      redis-server
+      --save 60 1
+      --loglevel warning
+      --maxmemory 128mb
+      --maxmemory-policy allkeys-lru
+    ports:
+      - "6380:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 192M
+        reservations:
+          cpus: "0.1"
+          memory: 64M
+
+  backend:
+    # This will be replaced by GitHub Actions with your actual ECR image URI
+    image: ${BACKEND_IMAGE_URI:-backend:local}
+    container_name: dev_community_backend
+    restart: unless-stopped
+    ports:
+      # Adjust 8080 if your app listens on a different port
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M # Keeps total system limits under your 2GB threshold
+        reservations:
+          cpus: "0.2"
+          memory: 128M
+
+volumes:
+  postgres_data:
+  redis_data:
