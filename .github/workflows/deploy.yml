@@ -24,6 +24,12 @@ jobs:
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@v1
 
+      # Update the config file before building the image
+      - name: Inject Gemini API Key into Config
+        run: |
+          sed -i "s/gemini_api_key = \".*\"/gemini_api_key = \"${{ secrets.GEMINI_API_KEY }}\"/" config.toml
+
+      # BUILD STEP NOW USES THE UPDATED CONFIG
       - name: Build, tag, and push image to Amazon ECR
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
@@ -32,11 +38,6 @@ jobs:
         run: |
           docker build -t $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG .
           docker push $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
-
-      - name: Inject Gemini API Key into Config
-        run: |
-          # Replaces the hardcoded key or placeholder with your GitHub Secret
-          sed -i "s/gemini_api_key = \".*\"/gemini_api_key = \"${{ secrets.GEMINI_API_KEY }}\"/" config.toml
 
       - name: Copy Files to EC2
         uses: appleboy/scp-action@master
@@ -59,15 +60,7 @@ jobs:
           envs: ECR_REGISTRY,ECR_REPOSITORY
           script: |
             cd /home/ubuntu/app
-
-            # Authenticate Docker on EC2 to pull from ECR
             aws ecr get-login-password --region ${{ secrets.AWS_REGION }} | docker login --username AWS --password-stdin $ECR_REGISTRY
-
-            # Export the image URI so docker-compose can use it
             export BACKEND_IMAGE_URI=$ECR_REGISTRY/$ECR_REPOSITORY:latest
-
-            # Pull the latest image
             docker pull $BACKEND_IMAGE_URI
-
-            # Restart the services
             BACKEND_IMAGE_URI=$BACKEND_IMAGE_URI docker compose up -d

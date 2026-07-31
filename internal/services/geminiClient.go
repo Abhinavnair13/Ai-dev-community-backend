@@ -66,6 +66,7 @@ func (g *GeminiClient) Embed(ctx context.Context, text string) ([]float32, error
 		// Set ai.gemini_api_key in config.toml to enable real classification.
 		return make([]float32, 1536), nil
 	}
+	g.logger.Debugf("Gemini key ", g.apiKey)
 
 	body := geminiRequest{
 		Model: "models/" + g.model,
