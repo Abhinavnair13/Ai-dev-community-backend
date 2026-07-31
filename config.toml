@@ -1,0 +1,58 @@
+[server]
+host = "0.0.0.0"
+port = 8080
+read_timeout_seconds  = 30
+write_timeout_seconds = 0
+
+[database]
+dsn = "host=postgres port=5432 user=devuser password=devpassword dbname=developer_community sslmode=disable"
+max_open_conns    = 25
+max_idle_conns    = 10
+conn_max_lifetime = "15m"
+
+[redis]
+addr     = "redis:6379"
+password = ""
+db       = 0
+
+[auth]
+jwt_secret      = "CHANGE_ME_IN_PRODUCTION_AT_LEAST_32_CHARS"
+jwt_expiry_hours = 72
+
+[ai]
+# Adapter: "gemini" or "openai"
+provider    = "gemini"
+gemini_api_key = "dummy_key"
+gemini_model   = "gemini-embedding-001"
+# openai_api_key = "YOUR_OPENAI_API_KEY_HERE"
+# openai_model   = "text-embedding-3-small"
+
+[worker]
+poll_interval_seconds    = 3
+classification_delay_secs = 3
+similarity_threshold     = 0.55
+max_attempts             = 3
+batch_size               = 5
+
+[feed]
+default_page_size = 20
+cache_ttl_seconds = 300
+
+[routes]
+health = "/health"
+auth_group = "/auth"
+register = "/register"
+login = "/login"
+api_group = "/"
+communities = "/communities"
+join_community = "/communities/join/:id"
+leave_community = "/communities/leave/:id"
+community_feed = "/communities/feed/:id"
+posts = "/posts"
+post_detail = "/posts/:id"
+my_posts = "/posts/me"
+search_posts = "/posts/search"
+related_posts = "/posts/related/:id"
+notifications = "/notifications"
+read_notification = "/notifications/read/:id"
+stream = "/notifications/stream"
