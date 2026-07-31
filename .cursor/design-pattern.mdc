@@ -1,0 +1,58 @@
+---
+alwaysApply: true
+description: Architectural and design patterns to enforce for the API implementation.
+globs: ["**/*.go"]
+---
+# Key Design Patterns
+
+## 1. ApplicationContext (DI via interface)
+* Use an `ApplicationContext` interface to inject Logger, DB, Redis, Config, and `AIClient`.
+* Both `main.go` (API server) and `worker/main.go` build their own context from the same `config` package — they are separate processes sharing one codebase.
+
+## 2. Server Bootstrap (fluent)
+* `server.NewServer(appCtx).AddRoutes().Start()` for the API process.
+* The worker process has its own simple `Run(ctx)` loop — no HTTP server needed.
+
+## 3. Application-Generated UUIDs (critical)
+* Post IDs are UUIDv7, generated in application code via `uuid.NewV7()` — **never** rely on a Postgres default (no `DEFAULT gen_random_uuid()` on `posts.id`).
+* Generate the ID *before* the insert, in the service layer, so the same ID is available immediately for the outbox job row — the worker never needs to query the DB to discover which post it's processing.
+* UUIDv7 is time-ordered, which also gives natural `created_at`-adjacent sort order and better index locality than UUIDv4 — a real benefit for a feed table, not just a style choice.
+```go
+postID := uuid.NewV7()
+job := Job{ID: uuid.NewV7(), PostID: postID, JobType: "classify_post"}
+```
+
+## 4. Outbox Pattern for Async Work
+* Every post insert and its corresponding `jobs` row happen in **one transaction**. No dual-write gap.
+* The worker polls `jobs WHERE status='pending' ORDER BY created_at LIMIT N FOR UPDATE SKIP LOCKED`.
+* On failure, increment `attempts` and leave the job pending for retry — do NOT delete on failure.
+* Job processing must be idempotent: re-running a classification job for the same post should produce the same result and not duplicate a notification row (check `notifications` for an existing row tied to that `post_id` before inserting, or use an upsert).
+
+## 5. Embedding-Based Classification (not RAG)
+* This is retrieval/classification via cosine similarity — there is no generation step. Do not call it RAG in code comments or docs.
+* Each community has a small fixed set of `community_tags`, each with a pre-computed embedding.
+* On post creation (async, in the worker): embed the post text once, compare against the community's tag embeddings, pick the nearest.
+* Below the similarity threshold → reject. Above it → assign that tag. The same post embedding is stored and reused for search — do not compute it twice.
+
+## 6. pgvector Only — No Separate Vector Database
+* Embeddings live in a `vector` column on `posts` and `community_tags`, queried with the `<=>` cosine-distance operator.
+* Do NOT introduce Pinecone/Weaviate/Qdrant or any second datastore for this.
+
+## 7. Read Path (Cache-Aside + Generation Counter)
+* Feed pages are cached in Redis, keyed by an integer version: `feed:community:{id}:v{n}:page:{p}`.
+* On new post publish, `INCR feed:community:{id}:version` — old cached pages simply age out via TTL rather than being explicitly scanned/deleted.
+* If Redis is down or misses, fall back to Postgres. Never fail a feed request because Redis is unavailable.
+* Post detail and membership keys are invalidated with a direct `DEL`, not the generation trick — they're single objects, not listings.
+
+## 8. Cursor Pagination for Feeds
+* Never use `OFFSET` for the feed endpoint. Paginate on `(created_at, id)` — return a cursor, not a page number.
+* This avoids skipped/duplicated posts when new items are inserted between page requests.
+
+## 9. Live Notifications: Redis Pub/Sub + SSE, Postgres as Source of Truth
+* The worker writes a `notifications` row (Postgres, source of truth) in the same transaction as the post status update, THEN publishes a best-effort event to a Redis Pub/Sub channel scoped by user ID (`user:{id}:events`).
+* The API's SSE endpoint subscribes to that channel per connected client and forwards messages verbatim — it does not query Postgres per message.
+* Use SSE (`text/event-stream` + native `EventSource`), not WebSockets — this only needs server → client push.
+
+## 10. Controller Pattern
+* Keep controllers thin — parse input, call service, map errors to HTTP status. No business logic in controllers.
+* Map `sql.ErrNoRows` → 404. Off-topic rejection is surfaced via the post's `status` field, not an HTTP error — post creation still returns 202, the rejection is delivered async.

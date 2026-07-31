@@ -1,0 +1,74 @@
+---
+description: Test Plan and Scenarios for Backend APIs and Services
+globs: backend/**/*.go
+---
+# Backend Test Plan
+
+This document outlines the comprehensive test scenarios for the backend of the Developer Community application. It covers unit, integration, and end-to-end test cases across all modules.
+
+## 1. Authentication (authController, authService)
+- **POST /api/auth/register**
+  - [ ] **Success**: Valid user payload creates a user and returns success message.
+  - [ ] **Failure (Conflict)**: Registering with an already existing email/username returns 409 Conflict.
+  - [ ] **Failure (Validation)**: Missing required fields (email, password) returns 400 Bad Request.
+- **POST /api/auth/login**
+  - [ ] **Success**: Valid credentials return a JWT token and user details.
+  - [ ] **Failure (Unauthorized)**: Incorrect password returns 401 Unauthorized.
+  - [ ] **Failure (Not Found)**: Non-existent user returns 404/401.
+
+## 2. Middlewares (gin_middleware)
+- **AuthMiddleware**
+  - [ ] **Success**: Requests with valid `Authorization: Bearer <token>` proceed to the handler.
+  - [ ] **Failure (Missing)**: Requests without Authorization header return 401 Unauthorized.
+  - [ ] **Failure (Invalid/Expired)**: Requests with malformed or expired tokens return 401 Unauthorized.
+
+## 3. Communities (communityController, communityService)
+- **POST /api/communities**
+  - [ ] **Success**: Authenticated user successfully creates a community.
+  - [ ] **Failure (Validation)**: Missing community name or description returns 400 Bad Request.
+- **GET /api/communities**
+  - [ ] **Success**: Returns a list of all available communities.
+- **POST /api/communities/:id/join**
+  - [ ] **Success**: User successfully joins a community.
+  - [ ] **Failure (Conflict)**: User trying to join an already joined community returns appropriate error.
+- **DELETE /api/communities/:id/leave**
+  - [ ] **Success**: User successfully leaves a community.
+  - [ ] **Failure (Not Found)**: User trying to leave a community they are not part of returns 400/404.
+- **GET /api/feed/community/:id**
+  - [ ] **Success**: Returns paginated posts for the specific community.
+
+## 4. Posts & Feeds (postController, postService, feedController, searchController)
+- **POST /api/posts**
+  - [ ] **Success**: Post created successfully, triggers AI classification background job.
+  - [ ] **Failure (Validation)**: Empty content or missing community ID returns 400.
+- **DELETE /api/posts/:id**
+  - [ ] **Success**: Author successfully deletes their post.
+  - [ ] **Failure (Forbidden)**: Attempting to delete another user's post returns 403 Forbidden.
+- **GET /api/posts/my**
+  - [ ] **Success**: Returns list of posts created by the authenticated user.
+- **GET /api/search/posts**
+  - [ ] **Success**: Returns search results matching query.
+  - [ ] **Success (Empty)**: Returns empty list if no matches found.
+- **GET /api/posts/related**
+  - [ ] **Success**: Returns semantically related posts based on AI embeddings.
+
+## 5. Worker & AI Classifier (classifier.go, worker jobs)
+- **Job Processing**
+  - [ ] **Success**: Post successfully classified and embeddings generated, database updated.
+- **Retry Logic & Error Handling**
+  - [ ] **Retry Success**: AI Embedding call fails initially, but succeeds on the 1st retry (5s delay) or 2nd retry (10s delay).
+  - [ ] **Final Failure**: All retries fail (after 10s); job is marked failed.
+  - [ ] **Failure Notification (SSE)**: On final failure, the system successfully triggers an SSE event notifying the client that "AI Classifier is temporarily busy".
+
+## 6. Notifications (notificationController, notificationService)
+- **GET /api/notifications**
+  - [ ] **Success**: Returns all notifications for the authenticated user, sorted by most recent.
+- **POST /api/notifications/:id/read**
+  - [ ] **Success**: Marks specific notification as read.
+  - [ ] **Failure (Not Found/Forbidden)**: Trying to read non-existent or other user's notification fails.
+
+## 7. Real-time Stream (streamController, pubsub)
+- **GET /api/stream**
+  - [ ] **Success**: Client successfully connects to SSE endpoint.
+  - [ ] **Event Delivery**: Client receives real-time events (e.g., new post in joined community, AI classification completion, AI classification failure alert).
+  - [ ] **Disconnection**: Client safely disconnects without resource leaks on the server.

@@ -1,0 +1,96 @@
+---
+alwaysApply: true
+description: PostgreSQL schema (with pgvector) and strict data integrity rules.
+globs: ["**/repo/**/*.go", "**/*.sql"]
+---
+# Database Schema & Rules
+
+## Strict Policy: Application-Generated IDs
+* `posts.id` and `jobs.id` are UUIDv7, generated in Go via `uuid.NewV7()` **before** the insert.
+* Do NOT set a `DEFAULT gen_random_uuid()` (or any DB-side default) on these columns — the repository's `Insert` methods must accept an `id` argument, never generate or fetch one via `RETURNING id`.
+* This lets the same post ID be attached to its outbox `jobs` row synchronously, so the worker never needs a lookup query to know which record it's processing.
+
+## Extensions
+```sql
+CREATE EXTENSION IF NOT EXISTS vector;
+CREATE EXTENSION IF NOT EXISTS pgcrypto; -- for gen_random_uuid() on tables that still use it (users, communities)
+```
+
+## Schema Definition
+Apply the following schema exactly:
+
+```sql
+CREATE TABLE users (
+    id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    username      VARCHAR(50) UNIQUE NOT NULL,
+    email         VARCHAR(255) UNIQUE NOT NULL,
+    password_hash TEXT NOT NULL,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE communities (
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name        VARCHAR(100) UNIQUE NOT NULL,
+    description TEXT,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE community_tags (
+    id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    community_id UUID NOT NULL REFERENCES communities(id) ON DELETE CASCADE,
+    name         VARCHAR(50) NOT NULL,
+    description  TEXT NOT NULL,      -- short text, embedded once at creation
+    embedding    vector(1536) NOT NULL,
+    UNIQUE (community_id, name)
+);
+
+CREATE TABLE community_memberships (
+    user_id      UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    community_id UUID NOT NULL REFERENCES communities(id) ON DELETE CASCADE,
+    role         VARCHAR(20) NOT NULL DEFAULT 'member',
+    joined_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, community_id)
+);
+CREATE INDEX community_memberships_community_idx ON community_memberships (community_id);
+
+CREATE TABLE posts (
+    id               UUID PRIMARY KEY,           -- application-generated (UUIDv7), no DB default
+    community_id     UUID NOT NULL REFERENCES communities(id) ON DELETE CASCADE,
+    user_id          UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title            VARCHAR(300) NOT NULL,
+    body             TEXT NOT NULL,
+    status           VARCHAR(20) NOT NULL DEFAULT 'pending', -- pending | published | rejected
+    tag              VARCHAR(50),
+    rejection_reason TEXT,
+    embedding        vector(1536),
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+-- Feed query index: recent published posts per community
+CREATE INDEX posts_feed_idx ON posts (community_id, created_at DESC) WHERE status = 'published';
+
+CREATE TABLE jobs (
+    id         UUID PRIMARY KEY,                 -- application-generated (UUIDv7), no DB default
+    job_type   VARCHAR(50) NOT NULL,
+    post_id    UUID NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+    status     VARCHAR(20) NOT NULL DEFAULT 'pending', -- pending | processing | done | failed
+    attempts   INT NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX jobs_pending_idx ON jobs (created_at) WHERE status = 'pending';
+
+CREATE TABLE notifications (
+    id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    post_id    UUID REFERENCES posts(id) ON DELETE CASCADE,
+    message    TEXT NOT NULL,
+    read_at    TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX notifications_unread_idx ON notifications (user_id, created_at DESC) WHERE read_at IS NULL;
+```
+
+## Query Rules
+* Feed reads must filter `status = 'published'` — pending/rejected posts never appear in `GET /communities/:id/feed`.
+* Feed pagination uses `WHERE (created_at, id) < ($1, $2) ORDER BY created_at DESC, id DESC LIMIT $3` — never `OFFSET`.
+* Do NOT add an `ivfflat`/`hnsw` index on `posts.embedding` for this assessment's scale — a sequential scan with `<=>` is fine below roughly hundreds of thousands of rows. Note this as a documented scaling decision, not an oversight.
+* `community_tags.embedding` is computed once, when a tag is created — never recomputed per post.

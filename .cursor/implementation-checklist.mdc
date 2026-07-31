@@ -1,0 +1,39 @@
+---
+alwaysApply: true
+description: Step-by-step build instructions and strict anti-patterns (out of scope features).
+globs: ["*"]
+---
+# Implementation Checklist & Anti-Patterns
+
+## What to Build — Backend (Go)
+1. Set up the directory structure exactly as defined in `project-overview.mdc`.
+2. `config/` — AppConfig, ApplicationContext, Postgres connection (with `pgvector` extension enabled), Redis connection.
+3. `common/` — Logger, AppError, request validators.
+4. Database migrations: `communities`, `community_tags`, `community_memberships`, `posts`, `jobs`, `notifications` — exact schema in `database-rules.mdc`.
+5. `internal/repo/` — one repo file per table. `postRepo.InsertPost` and `jobRepo.InsertJob` must accept a pre-generated `uuid.UUID`, not return one.
+6. `internal/services/aiClient.go` — interface with a single `Embed(ctx, text) ([]float32, error)` method, backed by OpenAI or Gemini. Must be mockable for tests.
+7. `internal/services/communityService.go` — `JoinCommunity(userID, communityID)`, idempotent (joining twice is a no-op, not an error).
+8. `internal/services/postService.go` — `CreatePost` (insert post + job, one transaction, generate UUIDv7 first, return 202), `DeletePost` (author-only), `GetFeed` (cursor-paginated, cache-aside).
+9. `internal/services/searchService.go` — `SemanticSearch`, `RelatedPosts` — both query `posts.embedding` via `<=>`.
+10. `internal/worker/classifier.go` — poll `jobs`, embed, compare to community tag embeddings, update post status, write notification, publish to Redis, all with retry-safe idempotency.
+11. `internal/realtime/pubsub.go` — `Publish(userID, event)` and `Subscribe(ctx, userID) <-chan Event`.
+12. `internal/api/controllers/` + `internal/routes/routes.go` — wire up every endpoint from `project-overview.mdc`, including `streamController.go` for SSE.
+13. `worker/main.go` — separate entrypoint that builds its own ApplicationContext and runs the classifier loop.
+14. Tests per `testing-scenarios.mdc`.
+15. `Dockerfile` (multi-stage build) for the API and worker, `docker-compose.yml` wiring Postgres (with pgvector image), Redis, API, and worker together.
+16. GitHub Actions workflow: lint → test → build → docker build/push.
+17. `README.md` with setup steps, and `ARCHITECTURE.md` documenting the deliberate scope decisions below.
+
+## What to Build — Frontend (React)
+See `frontend_implementation.mdc` for the full breakdown.
+
+## Strict Anti-Patterns (DO NOT ADD)
+* NO post editing — create and delete only.
+* NO offset/page-number pagination on the feed — cursor-based only.
+* NO synchronous embedding call inside the `POST /posts` request handler — classification is async via the job outbox, full stop.
+* NO separate vector database (Pinecone/Weaviate/Qdrant/etc.) — pgvector only.
+* NO WebSockets — SSE is sufficient for this notification pattern.
+* NO deleting a `jobs` row on failure — leave it pending with an incremented `attempts` count for retry.
+* NO database-generated UUIDs for `posts.id` or `jobs.id` — the application generates and passes the ID explicitly.
+* NO calling the classification/search mechanism "RAG" in code, comments, or docs — it's embedding similarity, no generation step is involved.
+* NO OAuth/social login required for MVP scope — plain JWT auth is sufficient unless time remains.

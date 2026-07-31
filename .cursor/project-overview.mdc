@@ -1,0 +1,108 @@
+---
+alwaysApply: true
+description: Core goals, endpoints, and tech stack for the Developer Community Feed.
+globs: ["*"]
+---
+# Project Overview & Tech Stack
+
+## Goal
+* A developer community feed where posts belong to communities, get AI-classified/tagged asynchronously on creation, and are discoverable via semantic search.
+* **POST /communities**: create a community (name, description).
+* **POST /communities/:id/join**: current user joins a community. Idempotent — joining twice is a no-op.
+* **GET /communities/:id/feed**: recent published posts in a community, newest first, cursor-paginated.
+* **POST /posts**: create a post in a community. Returns `202 Accepted` with `status: pending` immediately — classification happens async.
+* **DELETE /posts/:id**: delete a post (author only). No edit endpoint — out of scope by design.
+* **GET /posts/search?q=**: semantic search across published posts via embedding similarity.
+* **GET /posts/:id/related**: nearest posts by embedding similarity, excluding itself.
+* **GET /notifications?unread=true**: catch-up fetch of missed notifications.
+* **POST /notifications/:id/read**: mark a notification read.
+* **GET /notifications/stream**: SSE stream of live notification events for the current user.
+
+## Async Classification Flow (core AI feature)
+* Post created → row inserted with `status=pending` + a `jobs` row, same transaction (outbox pattern).
+* Worker process picks up the job, waits for 3 secs, embeds the post text, compares against the community's pre-computed tag embeddings (cosine similarity).
+* Below threshold → `status=rejected` + reason + notification row.
+* Above threshold → `status=published`, tag assigned, embedding stored (same vector reused by search).
+* Worker publishes a Redis Pub/Sub event; the API's SSE endpoint forwards it live to a connected client.
+
+## Tech Stack
+* **Backend language**: Go (1.25+)
+* **HTTP Framework**: Gin (github.com/gin-gonic/gin)
+* **Database**: PostgreSQL + `pgvector` extension, via sqlx (github.com/jmoiron/sqlx) + lib/pq
+* **Cache / Pub-Sub**: Redis (github.com/redis/go-redis/v9) — cache-aside for feed reads, rate limiting, Pub/Sub for live notification delivery
+* **Embeddings**: OpenAI `text-embedding-3-small` (or Gemini `gemini-embedding-001` as a drop-in alternative) via a thin `AIClient` interface
+* **UUIDs**: github.com/google/uuid, `uuid.NewV7()` — generated in application code, never by the database
+* **Config**: Viper with config.toml
+* **Logger**: Uber Zap
+* **Testing**: go-sqlmock, miniredis, table-driven tests
+* **Frontend**: React 18+ (functional components, hooks, no Redux) — see `frontend_implementation.mdc`
+* **CI/CD**: GitHub Actions (lint → test → build → docker push), docker-compose for local dev
+
+## Directory Structure
+Strictly adhere to this layout:
+```
+community-feed/
+├── main.go                      # API server entrypoint
+├── worker/
+│   └── main.go                  # separate async worker entrypoint
+├── config.toml
+├── go.mod
+├── common/
+│   ├── error/
+│   ├── logger/
+│   └── validator/
+├── config/
+│   ├── config.go
+│   ├── context.go
+│   ├── database.go
+│   └── redis.go
+├── internal/
+│   ├── server/
+│   │   └── server.go
+│   ├── routes/
+│   │   └── routes.go
+│   ├── api/
+│   │   ├── apiModels/
+│   │   └── controllers/
+│   │       ├── postController.go
+│   │       ├── communityController.go
+│   │       ├── notificationController.go
+│   │       └── streamController.go     # SSE
+│   ├── services/
+│   │   ├── postService.go
+│   │   ├── communityService.go
+│   │   ├── searchService.go
+│   │   ├── notificationService.go
+│   │   └── aiClient.go                 # interface over the embedding provider
+│   ├── worker/
+│   │   └── classifier.go               # job polling + classification logic
+│   ├── realtime/
+│   │   └── pubsub.go                   # Redis Pub/Sub subscribe/publish helpers
+│   └── repo/
+│       ├── dbmodels/
+│       │   ├── post.go
+│       │   ├── community.go
+│       │   ├── job.go
+│       │   └── notification.go
+│       ├── postRepo.go
+│       ├── communityRepo.go
+│       ├── jobRepo.go
+│       └── notificationRepo.go
+└── middlewares/
+    └── gin_middleware.go
+frontend/
+├── package.json
+└── src/
+    ├── api/
+    ├── components/
+    │   ├── Feed/
+    │   ├── PostComposer/
+    │   ├── Toast/
+    │   └── CommunityList/
+    ├── hooks/
+    │   ├── useNotificationsStream.js
+    │   └── useFeed.js
+    ├── context/
+    │   └── AuthContext.jsx
+    └── pages/
+```

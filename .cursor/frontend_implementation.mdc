@@ -1,0 +1,90 @@
+---
+alwaysApply: true
+description: React frontend architecture, patterns, and build checklist for the Developer Community Feed.
+globs: ["frontend/**/*.jsx", "frontend/**/*.js"]
+---
+# Frontend Implementation (React)
+
+## Tech Stack
+* React 18+, functional components and hooks only — no class components.
+* No Redux / Zustand / heavy state library. `useState` + `useContext` is sufficient for this scope.
+* `fetch` (or a thin axios wrapper) for REST calls; native `EventSource` for the SSE stream — do NOT reach for a WebSocket client library.
+* No CSS framework mandated — plain CSS modules or Tailwind, either is fine.
+
+## Directory Structure
+```
+frontend/
+├── package.json
+└── src/
+    ├── api/
+    │   ├── posts.js
+    │   ├── communities.js
+    │   └── notifications.js
+    ├── components/
+    │   ├── Feed/
+    │   │   ├── Feed.jsx
+    │   │   └── PostCard.jsx
+    │   ├── PostComposer/
+    │   │   └── PostComposer.jsx
+    │   ├── Toast/
+    │   │   └── Toast.jsx
+    │   └── CommunityList/
+    │       └── CommunityList.jsx
+    ├── hooks/
+    │   ├── useNotificationsStream.js
+    │   └── useFeed.js
+    ├── context/
+    │   └── AuthContext.jsx
+    ├── pages/
+    │   ├── CommunityFeedPage.jsx
+    │   └── LoginPage.jsx
+    └── App.jsx
+```
+
+## Key Patterns
+
+### 1. Notification Stream Hook
+* `useNotificationsStream()` opens one `EventSource` connection on mount (after login), and calls back into the app for each event.
+* On the SAME mount, fire one `GET /notifications?unread=true` to catch anything missed while offline.
+* Maintain a `Set` of already-shown notification IDs in this hook (not per-component) so a notification arriving via both the catch-up fetch and a live SSE message is only ever shown once.
+```js
+function useNotificationsStream(onEvent) {
+  const shown = useRef(new Set());
+  useEffect(() => {
+    const es = new EventSource('/notifications/stream');
+    es.onmessage = (e) => {
+      const evt = JSON.parse(e.data);
+      if (shown.current.has(evt.id)) return;
+      shown.current.add(evt.id);
+      onEvent(evt);
+    };
+    fetchUnread().then((list) => list.forEach((n) => {
+      if (shown.current.has(n.id)) return;
+      shown.current.add(n.id);
+      onEvent(n);
+    }));
+    return () => es.close();
+  }, []);
+}
+```
+
+### 2. Optimistic Post Creation
+* On submit, immediately render the new post in the feed locally with `status: 'pending'` and a greyed-out/pulsing style — do NOT wait for classification to show it.
+* When a `post_status` notification arrives (live or catch-up) for that post's ID, update the local post's status in place: `published` → full opacity + tag badge; `rejected` → remove it from the feed and surface the toast with the rejection reason.
+
+### 3. Feed Pagination
+* `useFeed(communityId)` holds a `cursor` (from the last page's final post) and a `posts` array; "Load more" appends the next page rather than replacing state.
+* Never implement page-number-based pagination controls — this is an infinite/"load more" feed, matching the backend's cursor pagination.
+
+### 4. Community Join
+* `POST /communities/:id/join` should be called from a single `JoinButton` component that flips to a "Joined" state immediately on success (optimistic) — the backend join call is idempotent, so a rapid double-click is harmless.
+
+## Anti-Patterns (DO NOT ADD)
+* NO polling any endpoint on an interval as a substitute for SSE.
+* NO storing the full post list from a stream message — the stream only ever carries small status/notification events, never full post payloads.
+* NO editing UI for posts — create and delete only, matching the backend.
+* NO client-side re-implementation of the off-topic classification (e.g. keyword blocklists) — that decision belongs entirely to the backend.
+
+## Testing
+* React Testing Library for components; mock `EventSource` and `fetch` in `useNotificationsStream` tests — assert the dedup `Set` prevents a double-toast when the same notification ID arrives from both the mocked stream and the mocked catch-up fetch.
+* Test the optimistic post-composer flow: submit → pending post appears → simulated `published` event → post shows tag badge, no duplicate post rendered.
